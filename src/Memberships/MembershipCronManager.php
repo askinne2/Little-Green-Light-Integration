@@ -368,6 +368,23 @@ class MembershipCronManager {
         });
         
         update_option('ui_membership_processing_logs', $cleaned_logs);
+        
+        // Clean up old sent renewal email logs (keep 90 days)
+        try {
+            $container = \UpstateInternational\LGL\Core\ServiceContainer::getInstance();
+            $operationalData = $container->get('admin.operational_data');
+            $removed = $operationalData->clearOldSentEmails(90);
+            
+            if ($removed > 0) {
+                $this->helper->info('LGL MembershipCronManager: Cleaned up sent email logs', [
+                    'removed_entries' => $removed
+                ]);
+            }
+        } catch (\Exception $e) {
+            $this->helper->debug('LGL MembershipCronManager: Could not cleanup sent email logs', [
+                'error' => $e->getMessage()
+            ]);
+        }
     }
     
     /**

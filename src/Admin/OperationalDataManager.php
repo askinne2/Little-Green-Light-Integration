@@ -31,6 +31,7 @@ class OperationalDataManager {
      * Option keys
      */
     const BLOCKED_EMAILS = 'lgl_blocked_emails';
+    const SENT_RENEWAL_EMAILS = 'lgl_sent_renewal_emails';
     const LAST_SYNC_DATE = 'lgl_last_sync_date';
     const LAST_SYNC_TIME = 'lgl_last_sync_time';
     const TOTAL_SYNCED_CONSTITUENTS = 'lgl_total_synced_constituents';
@@ -43,6 +44,11 @@ class OperationalDataManager {
      * Maximum blocked emails to store
      */
     const MAX_BLOCKED_EMAILS = 50;
+    
+    /**
+     * Maximum sent renewal emails to store (keep more history than blocked)
+     */
+    const MAX_SENT_RENEWAL_EMAILS = 1000;
     
     /**
      * Constructor
@@ -106,6 +112,179 @@ class OperationalDataManager {
      */
     public function getBlockedEmailsCount(): int {
         return count($this->getBlockedEmails());
+    }
+    
+    // ==================== Sent Renewal Emails Log ====================
+    
+    /**
+     * Get sent renewal emails log
+     * 
+     * @param array $filters Optional filters (user_id, email_type, days_from)
+     * @return array Array of sent email entries
+     */
+    public function getSentRenewalEmails(array $filters = []): array {
+        $emails = get_option(self::SENT_RENEWAL_EMAILS, []);
+        
+        if (!empty($filters)) {
+            $emails = array_filter($emails, function($email) use ($filters) {
+                // Filter by user ID
+                if (!empty($filters['user_id']) && ($email['user_id'] ?? 0) != $filters['user_id']) {
+                    return false;
+                }
+                // Filter by email type
+                if (!empty($filters['email_type']) && ($email['email_type'] ?? '') !== $filters['email_type']) {
+                    return false;
+                }
+                // Filter by date range (days ago)
+                if (!empty($filters['days_from']) && !empty($email['timestamp'])) {
+                    $email_date = strtotime($email['timestamp']);
+                    $cutoff = strtotime("-{$filters['days_from']} days");
+                    if ($email_date < $cutoff) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+        }
+        
+        // Sort by timestamp descending (newest first)
+        usort($emails, function($a, $b) {
+            return strtotime($b['timestamp'] ?? '0') - strtotime($a['timestamp'] ?? '0');
+        });
+        
+        return array_values($emails);
+    }
+    
+    /**
+     * Add sent renewal email to log
+     * 
+     * @param array $email_data Email data to store
+     * @return void
+     */
+    public function addSentRenewalEmail(array $email_data): void {
+        $sent_emails = get_option(self::SENT_RENEWAL_EMAILS, []);
+        
+        // Keep only last N emails (rotating buffer)
+        if (count($sent_emails) >= self::MAX_SENT_RENEWAL_EMAILS) {
+            // Remove oldest entries to make room
+            $sent_emails = array_slice($sent_emails, -(self::MAX_SENT_RENEWAL_EMAILS - 1));
+        }
+        
+        $sent_emails[] = array_merge([
+            'timestamp' => current_time('mysql'),
+            'user_id' => 0,
+            'user_email' => 'Unknown',
+            'user_name' => '',
+            'email_type' => 'renewal_reminder',
+            'days_until_renewal' => 0,
+            'status' => 'sent',
+            'renewal_date' => '',
+            'membership_level' => ''
+        ], $email_data);
+        
+        update_option(self::SENT_RENEWAL_EMAILS, $sent_emails);
+        
+        $this->helper->debug('OperationalDataManager: Logged sent renewal email', [
+            'user_id' => $email_data['user_id'] ?? 0,
+            'email_type' => $email_data['email_type'] ?? 'unknown'
+        ]);
+    }
+    
+    /**
+     * Get sent emails for a specific user
+     * 
+     * @param int $user_id User ID
+     * @return array Email entries for user
+     */
+    public function getSentEmailsForUser(int $user_id): array {
+        return $this->getSentRenewalEmails(['user_id' => $user_id]);
+    }
+    
+    /**
+     * Clear old sent email logs (older than X days)
+     * 
+     * @param int $days_to_keep Number of days to keep (default 90)
+     * @return int Number of entries removed
+     */
+    public function clearOldSentEmails(int $days_to_keep = 90): int {
+        $emails = get_option(self::SENT_RENEWAL_EMAILS, []);
+        $cutoff = strtotime("-{$days_to_keep} days");
+        $original_count = count($emails);
+        
+        $emails = array_filter($emails, function($email) use ($cutoff) {
+            return strtotime($email['timestamp'] ?? '0') >= $cutoff;
+        });
+        
+        update_option(self::SENT_RENEWAL_EMAILS, array_values($emails));
+        
+        $removed = $original_count - count($emails);
+        if ($removed > 0) {
+            $this->helper->debug("OperationalDataManager: Cleared {$removed} old sent email logs");
+        }
+        return $removed;
+    }
+    
+    /**
+     * Clear all sent renewal email logs
+     * 
+     * @return void
+     */
+    public function clearSentRenewalEmails(): void {
+        delete_option(self::SENT_RENEWAL_EMAILS);
+        $this->helper->debug('OperationalDataManager: Cleared sent renewal emails log');
+    }
+    
+    /**
+     * Get sent renewal emails count
+     * 
+     * @return int Number of sent emails in log
+     */
+    public function getSentRenewalEmailsCount(): int {
+        return count(get_option(self::SENT_RENEWAL_EMAILS, []));
+    }
+    
+    /**
+     * Get summary statistics for sent renewal emails
+     * 
+     * @param int $days Number of days to include (default 30)
+     * @return array Summary statistics
+     */
+    public function getSentRenewalEmailsSummary(int $days = 30): array {
+        $emails = $this->getSentRenewalEmails(['days_from' => $days]);
+        
+        $summary = [
+            'total' => count($emails),
+            'by_type' => [],
+            'by_day' => [],
+            'unique_users' => []
+        ];
+        
+        foreach ($emails as $email) {
+            // Count by type
+            $type = $email['email_type'] ?? 'unknown';
+            if (!isset($summary['by_type'][$type])) {
+                $summary['by_type'][$type] = 0;
+            }
+            $summary['by_type'][$type]++;
+            
+            // Count by day
+            $day = date('Y-m-d', strtotime($email['timestamp'] ?? 'now'));
+            if (!isset($summary['by_day'][$day])) {
+                $summary['by_day'][$day] = 0;
+            }
+            $summary['by_day'][$day]++;
+            
+            // Track unique users
+            $user_id = $email['user_id'] ?? 0;
+            if ($user_id && !in_array($user_id, $summary['unique_users'], true)) {
+                $summary['unique_users'][] = $user_id;
+            }
+        }
+        
+        $summary['unique_user_count'] = count($summary['unique_users']);
+        unset($summary['unique_users']); // Don't return the full list
+        
+        return $summary;
     }
     
     // ==================== Sync Statistics ====================
@@ -252,6 +431,8 @@ class OperationalDataManager {
     public function getAllData(): array {
         return [
             'blocked_emails' => $this->getBlockedEmails(),
+            'sent_renewal_emails' => $this->getSentRenewalEmails(),
+            'sent_renewal_emails_summary' => $this->getSentRenewalEmailsSummary(30),
             'sync_stats' => $this->getSyncStats(),
             'last_test_cleanup' => $this->getLastTestCleanup(),
             'email_blocking_paused' => $this->isEmailBlockingPaused()
@@ -265,6 +446,7 @@ class OperationalDataManager {
      */
     public function clearAll(): void {
         $this->clearBlockedEmails();
+        $this->clearSentRenewalEmails();
         
         $stats_keys = [
             self::LAST_SYNC_DATE,

@@ -100,6 +100,8 @@ class MembershipNotificationMailer {
         
         $this->helper->debug("Sending renewal email to {$recipient_email} for {$days_until_renewal} days");
         
+        $sent = false;
+        
         try {
             // Use WooCommerce email class if available
             if (class_exists('WC_Email') && class_exists('\UpstateInternational\LGL\Email\WC_Membership_Renewal_Email')) {
@@ -114,7 +116,7 @@ class MembershipNotificationMailer {
                 $wc_email->trigger($recipient_email, $first_name, $days_until_renewal, $additional_data);
                 
                 $this->helper->debug('Email sent successfully via WC_Email');
-                return true;
+                $sent = true;
             } else {
                 // Fallback to wp_mail if WooCommerce not available
                 $subject = $this->getSubjectLine($first_name, $days_until_renewal);
@@ -124,17 +126,95 @@ class MembershipNotificationMailer {
                 
                 if ($sent) {
                     $this->helper->debug('Email sent successfully via wp_mail (fallback)');
-                    return true;
                 } else {
                     $this->helper->debug('Failed to send email via wp_mail');
-                    return false;
                 }
             }
+            
+            // Log the sent email for tracking
+            if ($sent) {
+                $this->logSentEmail($recipient_email, $first_name, $days_until_renewal, $additional_data);
+            }
+            
+            return $sent;
             
         } catch (\Exception $e) {
             $this->helper->debug('Email sending exception: ' . $e->getMessage());
             return false;
         }
+    }
+    
+    /**
+     * Log sent renewal email to operational data for tracking
+     * 
+     * @param string $recipient_email Recipient email
+     * @param string $first_name First name
+     * @param int $days_until_renewal Days until renewal
+     * @param array $additional_data Additional context data
+     * @return void
+     */
+    private function logSentEmail(string $recipient_email, string $first_name, int $days_until_renewal, array $additional_data = []): void {
+        try {
+            // Get the OperationalDataManager from the service container
+            $container = \UpstateInternational\LGL\Core\ServiceContainer::getInstance();
+            $operationalData = $container->get('admin.operational_data');
+            
+            $email_type = $this->mapDaysToEmailType($days_until_renewal);
+            $last_name = $additional_data['last_name'] ?? '';
+            $user_name = trim($first_name . ' ' . $last_name);
+            
+            $operationalData->addSentRenewalEmail([
+                'user_id' => $additional_data['user_id'] ?? 0,
+                'user_email' => $recipient_email,
+                'user_name' => $user_name,
+                'email_type' => $email_type,
+                'days_until_renewal' => $days_until_renewal,
+                'renewal_date' => $additional_data['renewal_date'] ?? '',
+                'membership_level' => $additional_data['membership_level'] ?? '',
+                'status' => 'sent'
+            ]);
+            
+            $this->helper->info('Logged sent renewal email', [
+                'email' => $recipient_email,
+                'type' => $email_type,
+                'days' => $days_until_renewal
+            ]);
+            
+        } catch (\Exception $e) {
+            // Don't let logging failures break email sending
+            $this->helper->debug('Failed to log sent email: ' . $e->getMessage());
+        }
+    }
+    
+    /**
+     * Map days until renewal to human-readable email type label
+     * 
+     * @param int $days Days until renewal
+     * @return string Email type label
+     */
+    private function mapDaysToEmailType(int $days): string {
+        if ($days === 30) {
+            return '30_day_reminder';
+        }
+        if ($days === 14) {
+            return '14_day_reminder';
+        }
+        if ($days === 7) {
+            return '7_day_reminder';
+        }
+        if ($days === 0) {
+            return 'renewal_day';
+        }
+        if ($days === -7) {
+            return 'grace_period_reminder';
+        }
+        if ($days === -30) {
+            return 'deactivation_notice';
+        }
+        if ($days < 0) {
+            return 'overdue_reminder';
+        }
+        return 'renewal_reminder';
     }
     
     /**

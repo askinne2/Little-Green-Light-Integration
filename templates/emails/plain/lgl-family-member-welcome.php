@@ -17,6 +17,7 @@ echo "= " . $email_heading . " =\n\n";
 
 $first_name = $email_data['first_name'] ?? 'Member';
 $password_reset_url = $email_data['password_reset_url'] ?? '';
+$temporary_password = $email_data['temporary_password'] ?? '';
 
 echo "Hi " . $first_name . ",\n\n";
 
@@ -32,6 +33,14 @@ echo str_repeat("=", 50) . "\n\n";
 echo "To access your account and begin enjoying your membership benefits, please visit the following URL to set your password:\n\n";
 
 echo $password_reset_url . "\n\n";
+
+if (!empty($temporary_password)) {
+    echo "YOUR TEMPORARY PASSWORD\n";
+    echo str_repeat("=", 50) . "\n\n";
+    echo "You can use this temporary password to log in:\n\n";
+    echo $temporary_password . "\n\n";
+    echo "Or visit the URL above to set a new password.\n\n";
+}
 
 echo "MEMBERSHIP BENEFITS\n";
 echo str_repeat("=", 50) . "\n\n";

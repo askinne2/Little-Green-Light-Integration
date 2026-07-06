@@ -47,6 +47,7 @@ class WC_Family_Member_Welcome_Email extends \WC_Email {
         $this->placeholders = [
             '{first_name}' => '',
             '{password_reset_url}' => '',
+            '{temporary_password}' => '',
             '{site_url}' => '',
         ];
         
@@ -72,9 +73,10 @@ class WC_Family_Member_Welcome_Email extends \WC_Email {
      * @param string $user_email Recipient email
      * @param string $first_name First name
      * @param string $password_reset_url Password reset URL
+     * @param string|null $temporary_password Temporary password set during user creation
      * @return void
      */
-    public function trigger($user_email, $first_name, $password_reset_url) {
+    public function trigger($user_email, $first_name, $password_reset_url, ?string $temporary_password = null) {
         if (!$this->is_enabled()) {
             return;
         }
@@ -83,12 +85,14 @@ class WC_Family_Member_Welcome_Email extends \WC_Email {
         $this->email_data = [
             'first_name' => $first_name,
             'password_reset_url' => $password_reset_url,
+            'temporary_password' => $temporary_password ?? '',
             'site_url' => home_url(),
         ];
         
         // Set placeholders
         $this->placeholders['{first_name}'] = $first_name;
         $this->placeholders['{password_reset_url}'] = $password_reset_url;
+        $this->placeholders['{temporary_password}'] = $temporary_password ?? '';
         $this->placeholders['{site_url}'] = home_url();
         
         // Set subject and heading

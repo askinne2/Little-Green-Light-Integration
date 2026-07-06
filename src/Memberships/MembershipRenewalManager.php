@@ -304,11 +304,23 @@ class MembershipRenewalManager {
     private function sendRenewalNotification(int $user_id, \WP_User $user_data, int $days_until_renewal): array {
         $user_email = $user_data->user_email;
         $first_name = ucfirst(get_user_meta($user_id, 'first_name', true) ?: $user_data->display_name);
+        $last_name = get_user_meta($user_id, 'last_name', true);
+        $renewal_timestamp = get_user_meta($user_id, 'user-membership-renewal-date', true);
+        $membership_level = get_user_meta($user_id, 'user-membership-level', true);
+        
+        // Build additional data for email logging and tracking
+        $additional_data = [
+            'user_id' => $user_id,
+            'last_name' => $last_name,
+            'renewal_date' => $renewal_timestamp ? date('Y-m-d', (int) $renewal_timestamp) : '',
+            'membership_level' => $membership_level ?: ''
+        ];
         
         $notification_sent = $this->mailer->sendRenewalNotification(
             $user_email,
             $first_name,
-            $days_until_renewal
+            $days_until_renewal,
+            $additional_data
         );
         
         if ($notification_sent) {
@@ -337,8 +349,19 @@ class MembershipRenewalManager {
         // Send final notification
         $user_email = $user_data->user_email;
         $first_name = ucfirst(get_user_meta($user_id, 'first_name', true) ?: $user_data->display_name);
+        $last_name = get_user_meta($user_id, 'last_name', true);
+        $renewal_timestamp = get_user_meta($user_id, 'user-membership-renewal-date', true);
+        $membership_level = get_user_meta($user_id, 'user-membership-level', true);
         
-        $this->mailer->sendRenewalNotification($user_email, $first_name, -self::GRACE_PERIOD_DAYS);
+        // Build additional data for email logging and tracking
+        $additional_data = [
+            'user_id' => $user_id,
+            'last_name' => $last_name,
+            'renewal_date' => $renewal_timestamp ? date('Y-m-d', (int) $renewal_timestamp) : '',
+            'membership_level' => $membership_level ?: ''
+        ];
+        
+        $this->mailer->sendRenewalNotification($user_email, $first_name, -self::GRACE_PERIOD_DAYS, $additional_data);
         
         // Deactivate user through WP Users service
         $this->wpUsers->userDeactivation($user_id, 'membership_expired');

@@ -178,7 +178,11 @@ class Helper {
         do_action('lgl_debug_message', $message, $data);
         
         // Also display in browser if WP_DEBUG is enabled (only for debug level)
-        if ($level === self::LOG_LEVEL_DEBUG && defined('WP_DEBUG') && WP_DEBUG) {
+        // BUT NOT during REST API requests (would break JSON responses)
+        $is_rest_request = (defined('REST_REQUEST') && REST_REQUEST) || 
+                           (isset($_SERVER['REQUEST_URI']) && strpos($_SERVER['REQUEST_URI'], '/wp-json/') !== false);
+        
+        if ($level === self::LOG_LEVEL_DEBUG && defined('WP_DEBUG') && WP_DEBUG && !$is_rest_request) {
             $output = '<div style="background: #fff3cd; border: 1px solid #ffeaa7; padding: 10px; margin: 5px 0; border-radius: 3px; font-family: monospace; font-size: 12px;">';
             $output .= '<strong style="color: #856404;">🔍 LGL Debug:</strong> ' . esc_html($message);
             

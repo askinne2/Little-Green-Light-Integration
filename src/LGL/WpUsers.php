@@ -140,6 +140,16 @@ class WpUsers {
         add_action(static::MONTHLY_UPDATE_HOOK, [$this, 'runMonthlyUpdate']);
         */
         
+        // SAFETY: Clear any existing monthly update cron events (in case they were scheduled before)
+        $scheduled_timestamp = wp_next_scheduled(static::MONTHLY_UPDATE_HOOK);
+        if ($scheduled_timestamp !== false) {
+            wp_unschedule_event($scheduled_timestamp, static::MONTHLY_UPDATE_HOOK);
+            Helper::getInstance()->info('LGL WP Users: Cleared existing monthly bulk sync cron event (disabled for safety)', [
+                'hook' => static::MONTHLY_UPDATE_HOOK,
+                'was_scheduled_for' => date('Y-m-d H:i:s', $scheduled_timestamp)
+            ]);
+        }
+        
         // Schedule user deletion check if not already scheduled
         if (!wp_next_scheduled(static::USER_DELETION_HOOK)) {
             wp_schedule_event(time(), 'daily', static::USER_DELETION_HOOK);
@@ -236,9 +246,28 @@ class WpUsers {
     /**
      * Run monthly user update
      * 
+     * SAFETY: This method is DISABLED by default. Bulk syncing all users can cause:
+     * - Rate limit issues (~900+ API calls)
+     * - Data loss if sync logic has bugs
+     * - Performance problems
+     * 
+     * Users are automatically synced when:
+     * - Orders are placed
+     * - Users register
+     * - Profiles are updated
+     * - Memberships change
+     * 
+     * @param bool $force_confirm Set to true to bypass safety check (requires explicit confirmation)
      * @return string Status message
      */
-    public function runMonthlyUpdate(): string {
+    public function runMonthlyUpdate(bool $force_confirm = false): string {
+        // SAFETY CHECK: Require explicit confirmation to prevent accidental bulk syncs
+        if (!$force_confirm) {
+            return 'ERROR: Bulk user sync is disabled for safety. This method requires explicit confirmation. '
+                 . 'Users are automatically synced on orders, registration, profile updates, and membership changes. '
+                 . 'If you need to run a bulk sync, use the shortcode with confirm=true parameter.';
+        }
+        
         try {
             // Get users with LGL ID (canonical field: lgl_id, with legacy fallback)
             $users = get_users([
@@ -1309,7 +1338,36 @@ class WpUsers {
             return 'Access denied.';
         }
         
-        return $this->runMonthlyUpdate();
+        // Parse shortcode attributes
+        $atts = shortcode_atts([
+            'confirm' => 'no'
+        ], $atts);
+        
+        // SAFETY: Require explicit confirmation to prevent accidental bulk syncs
+        if ($atts['confirm'] !== 'yes') {
+            $confirm_url = add_query_arg(['confirm' => 'yes'], $_SERVER['REQUEST_URI'] ?? '');
+            return '<div style="padding: 20px; background: #fff3cd; border: 2px solid #ffc107; border-radius: 4px; margin: 20px 0;">'
+                 . '<h3 style="margin: 0 0 15px 0; color: #856404;">⚠️ Bulk User Sync Disabled for Safety</h3>'
+                 . '<p style="margin: 0 0 15px 0;"><strong>This feature is disabled to prevent accidental bulk syncs that could cause data loss.</strong></p>'
+                 . '<p style="margin: 0 0 15px 0;">Users are automatically synced when:</p>'
+                 . '<ul style="margin: 0 0 15px 20px;">'
+                 . '<li>Orders are placed</li>'
+                 . '<li>Users register</li>'
+                 . '<li>Profiles are updated</li>'
+                 . '<li>Memberships change</li>'
+                 . '</ul>'
+                 . '<p style="margin: 0 0 15px 0;"><strong>If you absolutely need to run a bulk sync, add <code>confirm="yes"</code> to the shortcode.</strong></p>'
+                 . '<p style="margin: 0;"><em>Example: <code>[lgl_monthly_update confirm="yes"]</code></em></p>'
+                 . '</div>';
+        }
+        
+        // Log that bulk sync was explicitly confirmed
+        Helper::getInstance()->warning('LGL WP Users: Bulk sync triggered via shortcode with explicit confirmation', [
+            'user_id' => get_current_user_id(),
+            'timestamp' => current_time('mysql')
+        ]);
+        
+        return $this->runMonthlyUpdate(true);
     }
     
     public function userDeletionShortcode($atts): string {

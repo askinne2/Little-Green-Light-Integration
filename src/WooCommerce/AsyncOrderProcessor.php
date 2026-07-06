@@ -80,6 +80,15 @@ class AsyncOrderProcessor {
     }
     
     /**
+     * Check if WooCommerce is available
+     * 
+     * @return bool
+     */
+    private function isWooCommerceAvailable(): bool {
+        return function_exists('wc_get_order') && function_exists('wc_get_orders') && class_exists('WC_Order');
+    }
+    
+    /**
      * Add custom 5-minute cron schedule
      * 
      * @param array $schedules Existing cron schedules
@@ -102,6 +111,11 @@ class AsyncOrderProcessor {
      * @return void
      */
     public function scheduleAsyncProcessing(int $order_id): void {
+        if (!$this->isWooCommerceAvailable()) {
+            $this->helper->error('AsyncOrderProcessor: WooCommerce not available', ['order_id' => $order_id]);
+            return;
+        }
+        
         // Mark order as queued for async processing
         $order = wc_get_order($order_id);
         if ($order) {
@@ -143,6 +157,10 @@ class AsyncOrderProcessor {
      * @return void
      */
     public function checkStuckOrders(): void {
+        if (!$this->isWooCommerceAvailable()) {
+            return;
+        }
+        
         // Only check occasionally (every 5 minutes) to avoid performance issues
         $last_check = get_transient('lgl_async_order_check');
         if ($last_check && (time() - $last_check) < 300) { // 5 minutes
@@ -225,6 +243,10 @@ class AsyncOrderProcessor {
             return;
         }
         
+        if (!$this->isWooCommerceAvailable()) {
+            return;
+        }
+        
         // Only check occasionally (every 5 minutes) to avoid performance issues
         $last_check = get_transient('lgl_async_order_check_admin');
         if ($last_check && (time() - $last_check) < 300) { // 5 minutes
@@ -296,6 +318,11 @@ class AsyncOrderProcessor {
         
         if (!$order_id || $order_id <= 0) {
             $this->helper->error('AsyncOrderProcessor: Invalid order ID', ['order_id' => $order_id]);
+            return;
+        }
+        
+        if (!$this->isWooCommerceAvailable()) {
+            $this->helper->error('AsyncOrderProcessor: WooCommerce not available', ['order_id' => $order_id]);
             return;
         }
         
@@ -551,6 +578,10 @@ class AsyncOrderProcessor {
      * @return bool True if order is being processed
      */
     private function isOrderProcessing(int $order_id): bool {
+        if (!$this->isWooCommerceAvailable()) {
+            return false;
+        }
+        
         // Check transient first (faster, auto-expires)
         $transient_key = 'lgl_processing_order_' . $order_id;
         $transient_lock = get_transient($transient_key);
@@ -591,6 +622,10 @@ class AsyncOrderProcessor {
      * @return void
      */
     private function setOrderProcessingLock(int $order_id): void {
+        if (!$this->isWooCommerceAvailable()) {
+            return;
+        }
+        
         $now = current_time('mysql');
         
         // Set order meta lock
@@ -614,6 +649,10 @@ class AsyncOrderProcessor {
      * @return void
      */
     private function clearOrderProcessingLock(int $order_id): void {
+        if (!$this->isWooCommerceAvailable()) {
+            return;
+        }
+        
         // Clear order meta lock
         $order = wc_get_order($order_id);
         if ($order) {
@@ -633,6 +672,10 @@ class AsyncOrderProcessor {
      * @return bool Success status
      */
     public function clearPermanentFailure(int $order_id): bool {
+        if (!$this->isWooCommerceAvailable()) {
+            return false;
+        }
+        
         $order = wc_get_order($order_id);
         if (!$order) {
             return false;
@@ -660,6 +703,10 @@ class AsyncOrderProcessor {
      * @return array Status information
      */
     public function getOrderStatus(int $order_id): array {
+        if (!$this->isWooCommerceAvailable()) {
+            return ['error' => 'WooCommerce not available'];
+        }
+        
         $order = wc_get_order($order_id);
         if (!$order) {
             return ['error' => 'Order not found'];

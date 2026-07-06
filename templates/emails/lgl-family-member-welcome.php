@@ -22,6 +22,7 @@ do_action('woocommerce_email_header', $email_heading, $email);
 
 $first_name = $email_data['first_name'] ?? 'Member';
 $password_reset_url = $email_data['password_reset_url'] ?? '';
+$temporary_password = $email_data['temporary_password'] ?? '';
 $site_url = $email_data['site_url'] ?? home_url();
 
 ?>
@@ -48,6 +49,16 @@ $site_url = $email_data['site_url'] ?? home_url();
     <?php esc_html_e('If the button doesn\'t work, copy and paste this URL into your browser:', 'woocommerce'); ?><br>
     <a href="<?php echo esc_url($password_reset_url); ?>" style="color: #0073aa;"><?php echo esc_url($password_reset_url); ?></a>
 </p>
+
+<?php if (!empty($temporary_password)): ?>
+<p style="margin-top: 20px; padding: 15px; background-color: #f0f0f0; border-left: 4px solid #0073aa;">
+    <strong><?php esc_html_e('Your Temporary Password:', 'woocommerce'); ?></strong><br>
+    <code style="font-size: 16px; font-weight: bold; color: #0073aa; letter-spacing: 1px;"><?php echo esc_html($temporary_password); ?></code>
+</p>
+<p style="font-size: 12px; color: #666; margin-top: 10px;">
+    <?php esc_html_e('You can use this temporary password to log in, or click the button above to set a new password.', 'woocommerce'); ?>
+</p>
+<?php endif; ?>
 
 <hr style="border: none; border-top: 1px solid #ddd; margin: 30px 0;" />
 

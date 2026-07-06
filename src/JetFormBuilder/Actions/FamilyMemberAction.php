@@ -196,10 +196,10 @@ class FamilyMemberAction implements JetFormActionInterface {
             $last_name = sanitize_text_field($request['last_name']);
             
             // Create new WordPress user
-            $child_uid = $this->createFamilyMemberUser($first_name, $last_name, $email);
+            $user_creation_result = $this->createFamilyMemberUser($first_name, $last_name, $email);
             
-            if (is_wp_error($child_uid)) {
-                $error_message = sprintf('Failed to create family member account: %s', $child_uid->get_error_message());
+            if (is_wp_error($user_creation_result)) {
+                $error_message = sprintf('Failed to create family member account: %s', $user_creation_result->get_error_message());
                 $this->helper->error('LGL FamilyMemberAction: User creation failed', [
                     'error' => $error_message,
                     'email' => $email
@@ -214,6 +214,31 @@ class FamilyMemberAction implements JetFormActionInterface {
                     throw new \RuntimeException($error_message);
                 }
             }
+            
+            // Extract user_id and temporary password from creation result
+            $child_uid = $user_creation_result['user_id'];
+            $temporary_password = $user_creation_result['password'];
+        
+        // CRITICAL: Generate password reset key IMMEDIATELY after user creation
+        // This must happen before any user modifications (role changes, meta updates, etc.)
+        // that could invalidate the reset key
+        $user = get_userdata($child_uid);
+        $password_reset_key = null;
+        if ($user) {
+            $reset_key_result = get_password_reset_key($user);
+            if (!is_wp_error($reset_key_result)) {
+                $password_reset_key = $reset_key_result;
+                $this->helper->debug('LGL FamilyMemberAction: Password reset key generated immediately after user creation', [
+                    'child_uid' => $child_uid,
+                    'key_length' => strlen($password_reset_key)
+                ]);
+            } else {
+                $this->helper->error('LGL FamilyMemberAction: Failed to generate reset key immediately', [
+                    'error' => $reset_key_result->get_error_message(),
+                    'child_uid' => $child_uid
+                ]);
+            }
+        }
         
         // Get parent membership info
         $parent_membership_info = $this->getParentMembershipInfo($parent_uid);
@@ -238,8 +263,8 @@ class FamilyMemberAction implements JetFormActionInterface {
         // Note: Role slug is ui_patron_member (display name: "UI Family Member")
         $this->assignFamilyMemberRole($child_uid);
         
-        // Send welcome email with password reset link
-        $this->sendWelcomeEmail($child_uid, $email, $first_name);
+        // Send welcome email with password reset link (using key generated earlier) and temporary password
+        $this->sendWelcomeEmail($child_uid, $email, $first_name, $password_reset_key, $temporary_password);
         
             $this->helper->info('LGL FamilyMemberAction: Successfully created family member', [
                 'child_uid' => $child_uid,
@@ -506,7 +531,7 @@ class FamilyMemberAction implements JetFormActionInterface {
      * @param string $first_name First name
      * @param string $last_name Last name
      * @param string $email Email address
-     * @return int|\WP_Error User ID or WP_Error on failure
+     * @return array{user_id: int, password: string}|\WP_Error Array with user_id and password, or WP_Error on failure
      */
     private function createFamilyMemberUser(string $first_name, string $last_name, string $email) {
         $username = $this->generateUsername($first_name, $last_name);
@@ -524,7 +549,15 @@ class FamilyMemberAction implements JetFormActionInterface {
         
         $user_id = wp_insert_user($user_data);
         
-        return $user_id;
+        if (is_wp_error($user_id)) {
+            return $user_id;
+        }
+        
+        // Return both user_id and password so password can be included in welcome email
+        return [
+            'user_id' => $user_id,
+            'password' => $password
+        ];
     }
     
     /**
@@ -750,27 +783,72 @@ class FamilyMemberAction implements JetFormActionInterface {
      * @param int $child_uid Child user ID
      * @param string $email Email address
      * @param string $first_name First name
+     * @param string|null $password_reset_key Pre-generated reset key (generated immediately after user creation)
+     * @param string|null $temporary_password Temporary password set during user creation
      * @return void
      */
-    private function sendWelcomeEmail(int $child_uid, string $email, string $first_name): void {
-        $reset_key = get_password_reset_key(new \WP_User($child_uid));
-        
-        if (is_wp_error($reset_key)) {
-            $this->helper->error('LGL FamilyMemberAction: Failed to generate reset key', [
-                'error' => $reset_key->get_error_message(),
+    private function sendWelcomeEmail(int $child_uid, string $email, string $first_name, ?string $password_reset_key = null, ?string $temporary_password = null): void {
+        // Get user data first
+        $user = get_userdata($child_uid);
+        if (!$user) {
+            $this->helper->error('LGL FamilyMemberAction: User not found for welcome email', [
                 'child_uid' => $child_uid
             ]);
             return;
         }
         
-        $user = get_userdata($child_uid);
-        $reset_url = network_site_url("wp-login.php?action=rp&key=$reset_key&login=" . rawurlencode($user->user_login), 'login');
+        // Use pre-generated reset key if available, otherwise generate one
+        // Pre-generated key is preferred as it was created immediately after user creation
+        // before any modifications that could invalidate it
+        if (empty($password_reset_key)) {
+            $reset_key_result = get_password_reset_key($user);
+            if (is_wp_error($reset_key_result)) {
+                $this->helper->error('LGL FamilyMemberAction: Failed to generate reset key', [
+                    'error' => $reset_key_result->get_error_message(),
+                    'child_uid' => $child_uid,
+                    'user_login' => $user->user_login
+                ]);
+                return;
+            }
+            $password_reset_key = $reset_key_result;
+        }
+        
+        // Use WooCommerce My Account password reset URL instead of WordPress login screen
+        // This provides a better user experience and keeps users within the WooCommerce interface
+        // Format: /my-account/lost-password/?key={reset_key}&login={user_login}
+        if (function_exists('wc_get_page_permalink')) {
+            $reset_url = wc_get_page_permalink('myaccount');
+            if ($reset_url) {
+                // Ensure we're using the lost-password endpoint
+                $reset_url = trailingslashit($reset_url) . 'lost-password/';
+            } else {
+                // Fallback to site_url if WooCommerce page not found
+                $reset_url = site_url('my-account/lost-password/');
+            }
+        } else {
+            // Fallback if WooCommerce not active (shouldn't happen, but safety check)
+            $reset_url = site_url('my-account/lost-password/');
+        }
+        
+        // Add query parameters for reset key and login
+        $reset_url = add_query_arg([
+            'key' => $password_reset_key,
+            'login' => $user->user_login
+        ], $reset_url);
+        
+        $this->helper->debug('LGL FamilyMemberAction: Generated password reset URL', [
+            'child_uid' => $child_uid,
+            'reset_key_length' => strlen($password_reset_key),
+            'reset_url' => $reset_url,
+            'user_login' => $user->user_login,
+            'key_pre_generated' => $password_reset_key !== null && !empty($password_reset_key)
+        ]);
         
         try {
             // Use WooCommerce email class if available
             if (class_exists('WC_Email') && class_exists('\UpstateInternational\LGL\Email\WC_Family_Member_Welcome_Email')) {
                 $wc_email = new \UpstateInternational\LGL\Email\WC_Family_Member_Welcome_Email();
-                $wc_email->trigger($email, $first_name, $reset_url);
+                $wc_email->trigger($email, $first_name, $reset_url, $temporary_password);
             } else {
                 // Fallback to wp_mail if WooCommerce not available
                 $template_path = LGL_PLUGIN_DIR . 'form-emails/family-member-welcome.html';
@@ -784,10 +862,21 @@ class FamilyMemberAction implements JetFormActionInterface {
                     return;
                 }
                 
+                // Build temporary password section if password is available
+                $temporary_password_section = '';
+                if (!empty($temporary_password)) {
+                    $temporary_password_section = sprintf(
+                        '<p style="margin-top: 20px; padding: 15px; background-color: #f0f0f0; border-left: 4px solid #0073aa;"><strong>Your Temporary Password:</strong><br><code style="font-size: 16px; font-weight: bold; color: #0073aa; letter-spacing: 1px;">%s</code></p><p style="font-size: 12px; color: #666; margin-top: 10px;">You can use this temporary password to log in, or click the button above to set a new password.</p>',
+                        esc_html($temporary_password)
+                    );
+                }
+                
                 // Replace placeholders
                 $replacements = [
                     '%user_firstname%' => $first_name,
                     '%password_reset_url%' => $reset_url,
+                    '%temporary_password%' => $temporary_password ?? '',
+                    '%temporary_password_section%' => $temporary_password_section,
                     '%site_url%' => home_url()
                 ];
                 

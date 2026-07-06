@@ -319,8 +319,22 @@ class CartValidator {
     private function isFamilyMemberProduct($product): bool {
         $parent_id = $product->get_parent_id() ?: $product->get_id();
         
+        // PERFORMANCE FIX: Use lightweight SQL query instead of has_term() to prevent WooCommerce admin settings loading
+        global $wpdb;
+        $has_memberships = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) 
+             FROM {$wpdb->term_relationships} tr
+             INNER JOIN {$wpdb->term_taxonomy} tt ON tr.term_taxonomy_id = tt.term_taxonomy_id
+             INNER JOIN {$wpdb->terms} t ON tt.term_id = t.term_id
+             WHERE tr.object_id = %d 
+             AND tt.taxonomy = 'product_cat'
+             AND t.slug = %s",
+            $parent_id,
+            self::MEMBERSHIP_CATEGORY
+        ));
+        
         // Must be in memberships category
-        if (!has_term(self::MEMBERSHIP_CATEGORY, 'product_cat', $parent_id)) {
+        if ($has_memberships === 0) {
             return false;
         }
         
@@ -341,8 +355,22 @@ class CartValidator {
     private function isMembershipProduct($product): bool {
         $parent_id = $product->get_parent_id() ?: $product->get_id();
         
+        // PERFORMANCE FIX: Use lightweight SQL query instead of has_term() to prevent WooCommerce admin settings loading
+        global $wpdb;
+        $has_memberships = $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) 
+             FROM {$wpdb->term_relationships} tr
+             INNER JOIN {$wpdb->term_taxonomy} tt ON tr.term_taxonomy_id = tt.term_taxonomy_id
+             INNER JOIN {$wpdb->terms} t ON tt.term_id = t.term_id
+             WHERE tr.object_id = %d 
+             AND tt.taxonomy = 'product_cat'
+             AND t.slug = %s",
+            $parent_id,
+            self::MEMBERSHIP_CATEGORY
+        ));
+        
         // Must be in memberships category
-        if (!has_term(self::MEMBERSHIP_CATEGORY, 'product_cat', $parent_id)) {
+        if ($has_memberships === 0) {
             return false;
         }
         

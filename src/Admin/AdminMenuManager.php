@@ -144,6 +144,188 @@ class AdminMenuManager {
         add_action('admin_menu', [$this, 'registerMenus']);
         add_action('admin_enqueue_scripts', [$this, 'enqueueAssets']);
         add_action('admin_post_lgl_populate_historical_stats', [$this, 'handlePopulateHistoricalStats']);
+        
+        // AJAX handler for sending renewal emails on-demand
+        add_action('wp_ajax_lgl_send_renewal_now', [$this, 'handleSendRenewalNowAjax']);
+    }
+    
+    /**
+     * Handle AJAX request to send renewal email immediately
+     * 
+     * Delegates to RenewalEmailLogPage for actual processing
+     * 
+     * @return void
+     */
+    public function handleSendRenewalNowAjax(): void {
+        // Verify nonce
+        if (!check_ajax_referer('lgl_send_renewal_email', '_wpnonce', false)) {
+            wp_send_json_error(['message' => 'Security check failed']);
+            return;
+        }
+        
+        // Verify user can manage options
+        if (!current_user_can('manage_options')) {
+            wp_send_json_error(['message' => 'Permission denied']);
+            return;
+        }
+        
+        $user_id = absint($_POST['user_id'] ?? 0);
+        if (!$user_id) {
+            wp_send_json_error(['message' => 'Invalid user ID']);
+            return;
+        }
+        
+        try {
+            $container = \UpstateInternational\LGL\Core\ServiceContainer::getInstance();
+            
+            // Create RenewalEmailLogPage instance to handle the send
+            $page = new RenewalEmailLogPage(
+                $this->helper,
+                $container->get('admin.operational_data'),
+                $container->get('memberships.user_manager')
+            );
+            
+            // Use reflection to call the private method (or make it public)
+            $result = $this->sendRenewalEmailForUser($user_id, $container);
+            
+            if ($result['success']) {
+                wp_send_json_success($result);
+            } else {
+                wp_send_json_error($result);
+            }
+            
+        } catch (\Exception $e) {
+            $this->helper->error('AJAX send renewal email failed', ['error' => $e->getMessage()]);
+            wp_send_json_error(['message' => 'Error: ' . $e->getMessage()]);
+        }
+    }
+    
+    /**
+     * Send renewal email for a specific user
+     * 
+     * Includes rate limiting to prevent accidental email spam.
+     * 
+     * @param int $user_id WordPress user ID
+     * @param mixed $container Service container
+     * @return array Result with success status and message
+     */
+    private function sendRenewalEmailForUser(int $user_id, $container): array {
+        $this->helper->info('📧 AdminMenuManager: sendRenewalEmailForUser() called', ['user_id' => $user_id]);
+        
+        // Rate limiting: Check if we've sent to this user in the last 5 minutes
+        $rate_limit_key = 'lgl_send_rate_' . $user_id;
+        $last_sent = get_transient($rate_limit_key);
+        if ($last_sent) {
+            $minutes_ago = round((time() - $last_sent) / 60, 1);
+            return [
+                'success' => false,
+                'message' => sprintf('Rate limited: Email sent to this user %s minutes ago. Please wait.', $minutes_ago)
+            ];
+        }
+        
+        // Get user data
+        $user = get_userdata($user_id);
+        if (!$user) {
+            return ['success' => false, 'message' => 'User not found'];
+        }
+        
+        // Get renewal date
+        $renewal_timestamp = get_user_meta($user_id, 'user-membership-renewal-date', true);
+        if (!$renewal_timestamp) {
+            return [
+                'success' => false,
+                'message' => 'No renewal date found for user',
+                'email' => $user->user_email
+            ];
+        }
+        
+        // Calculate days until renewal
+        $now = new \DateTime();
+        $renewal = new \DateTime('@' . $renewal_timestamp);
+        $interval = $now->diff($renewal);
+        $days_until_renewal = (int) $interval->format('%r%a');
+        
+        // Get user details
+        $first_name = get_user_meta($user_id, 'first_name', true) ?: $user->display_name;
+        $last_name = get_user_meta($user_id, 'last_name', true) ?: '';
+        $membership_level = get_user_meta($user_id, 'user-membership-level', true) ?: '';
+        
+        // Get the mailer
+        $mailer = $container->get('memberships.notification_mailer');
+        
+        // Prepare additional data
+        $additional_data = [
+            'user_id' => $user_id,
+            'last_name' => $last_name,
+            'renewal_date' => $renewal->format('Y-m-d'),
+            'membership_level' => $membership_level,
+            'manual_send' => true
+        ];
+        
+        // Send the email
+        $sent = $mailer->sendRenewalNotification(
+            $user->user_email,
+            $first_name,
+            $days_until_renewal,
+            $additional_data
+        );
+        
+        if ($sent) {
+            $email_type = $this->getEmailTypeForDaysInternal($days_until_renewal);
+            $this->helper->info('📧 AdminMenuManager: Manual email sent successfully', [
+                'user_id' => $user_id,
+                'email' => $user->user_email,
+                'days' => $days_until_renewal
+            ]);
+            
+            // Set rate limit transient (5 minute cooldown per user)
+            set_transient($rate_limit_key, time(), 5 * MINUTE_IN_SECONDS);
+            
+            return [
+                'success' => true,
+                'message' => sprintf('✅ Sent "%s" email to %s', $this->formatEmailTypeInternal($email_type), $user->user_email),
+                'email' => $user->user_email,
+                'email_type' => $email_type,
+                'days' => $days_until_renewal,
+                'timestamp' => current_time('mysql')
+            ];
+        } else {
+            return [
+                'success' => false,
+                'message' => 'Failed to send email - check logs for details',
+                'email' => $user->user_email
+            ];
+        }
+    }
+    
+    /**
+     * Get email type label for days until renewal (internal helper)
+     */
+    private function getEmailTypeForDaysInternal(int $days): string {
+        if ($days >= 30) return '30_day_reminder';
+        if ($days >= 14) return '14_day_reminder';
+        if ($days >= 7) return '7_day_reminder';
+        if ($days >= 0) return 'renewal_day';
+        if ($days >= -7) return 'grace_period_reminder';
+        if ($days >= -30) return 'overdue_reminder';
+        return 'deactivation_notice';
+    }
+    
+    /**
+     * Format email type for display (internal helper)
+     */
+    private function formatEmailTypeInternal(string $type): string {
+        $labels = [
+            '30_day_reminder' => '30-Day Reminder',
+            '14_day_reminder' => '14-Day Reminder',
+            '7_day_reminder' => '7-Day Reminder',
+            'renewal_day' => 'Renewal Day',
+            'grace_period_reminder' => 'Grace Period (-7 days)',
+            'overdue_reminder' => 'Overdue Reminder',
+            'deactivation_notice' => 'Deactivation Notice',
+            'renewal_reminder' => 'Renewal Reminder'
+        ];
+        return $labels[$type] ?? ucwords(str_replace('_', ' ', $type));
     }
     
     /**
@@ -231,6 +413,16 @@ class AdminMenuManager {
                 [$this->orderEmailSettingsPage, 'render']
             );
         }
+        
+        // Renewal Email Log
+        add_submenu_page(
+            self::MAIN_MENU_SLUG,
+            'Renewal Email Log',
+            'Renewal Email Log',
+            'manage_options',
+            'lgl-renewal-log',
+            [$this, 'renderRenewalEmailLog']
+        );
         
         // Testing Suite
         add_submenu_page(
@@ -606,6 +798,27 @@ class AdminMenuManager {
      */
     public function renderSyncLog(): void {
         $this->syncLogPage->render();
+    }
+    
+    /**
+     * Render renewal email log page
+     */
+    public function renderRenewalEmailLog(): void {
+        try {
+            $container = \UpstateInternational\LGL\Core\ServiceContainer::getInstance();
+            
+            $page = new RenewalEmailLogPage(
+                $this->helper,
+                $container->get('admin.operational_data'),
+                $container->get('memberships.user_manager')
+            );
+            $page->render();
+        } catch (\Exception $e) {
+            $this->helper->error('Failed to render Renewal Email Log page', [
+                'error' => $e->getMessage()
+            ]);
+            wp_die('Error loading Renewal Email Log: ' . esc_html($e->getMessage()));
+        }
     }
     
     /**

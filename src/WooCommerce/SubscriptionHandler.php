@@ -40,11 +40,16 @@ class SubscriptionHandler {
     /**
      * Cancellation statuses that trigger deactivation
      * 
+     * NOTE: 'pending-cancel' is NOT included because users should remain active
+     * until their subscription actually expires. Only fully cancelled/expired
+     * subscriptions should immediately deactivate users.
+     * 
      * @var array<string>
      */
     private array $cancellationStatuses = [
         'cancelled',
-        'pending-cancel'
+        // 'pending-cancel' removed - users should keep access until expiration
+        // 'expired' - WooCommerce doesn't use this status, but if it did, it would be here
     ];
     
     /**
